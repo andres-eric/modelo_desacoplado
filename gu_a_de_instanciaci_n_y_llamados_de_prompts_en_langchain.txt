@@ -1,0 +1,138 @@
+========================================================================
+GUÍA: CÓMO INSTANCIAR Y HACER LLAMADOS DE PROMPTS EN LANGCHAIN
+(Basado en "Generative AI with LangChain Second Edition" y tus apuntes)
+========================================================================
+
+1. INSTANCIACIÓN DEL MODELO (ChatModel)
+------------------------------------------------------------------------
+En el LangChain moderno se utilizan exclusivamente modelos de chat 
+(ChatModels) en lugar de la interfaz antigua (LLM), ya que trabajan con 
+mensajes estructurados por roles.
+
+A) Usando la función unificada (init_chat_model):
+   Permite inicializar modelos de distintos proveedores de forma estándar.
+   (Requiere tener la API Key en el archivo .env).
+
+B) Usando la clase del proveedor específico:
+   - Local (Ollama):
+     from langchain_ollama import ChatOllama
+     llm = ChatOllama(model="qwen2.5:14b", base_url="http://localhost:11434", temperature=0.0)
+
+   - Nube (OpenAI):
+     from langchain_openai import ChatOpenAI
+     llm = ChatOpenAI(model="gpt-4o", temperature=0.0)
+
+   - Nube (Google Gemini):
+     from langchain_google_genai import ChatGoogleGenerativeAI
+     llm = ChatGoogleGenerativeAI(model="gemini-1.5-pro", temperature=0.0)
+
+
+2. CÓMO INSTANCIAR LOS PROMPTS (Plantillas)
+------------------------------------------------------------------------
+En lugar de concatenar strings manualmente, los prompts se tratan como 
+artefactos de software modulares usando plantillas.
+
+A) PromptTemplate (Para texto plano con variables):
+   from langchain_core.prompts import PromptTemplate
+
+   # Opción 1: Declarando variables explícitamente
+   prompt = PromptTemplate(
+       input_variables=["datos_logistica", "datos_calidad"],
+       template="Analiza estos datos:\nLogística: {datos_logistica}\nCalidad: {datos_calidad}"
+   )
+
+   # Opción 2: Método rápido .from_template()
+   prompt = PromptTemplate.from_template("Resume el siguiente texto: {texto}")
+
+B) ChatPromptTemplate (Recomendado para ChatModels con roles):
+   Permite separar las instrucciones del sistema (System) de la petición 
+   del usuario (Human).
+
+   from langchain_core.prompts import ChatPromptTemplate
+
+   # Con tuplas (rol, contenido)
+   template = ChatPromptTemplate.from_messages([
+       ("system", "Eres un arquitecto de software experto en {topic}."),
+       ("human", "Explícame los beneficios de {subtopic} en 3 puntos.")
+   ])
+
+C) Mensajes directos (Útil para agentes y llamadas manuales):
+   from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
+
+   mensajes = [
+       SystemMessage(content="Eres un asistente útil."),
+       HumanMessage(content="¿Cuál es el estado del proyecto?")
+   ]
+
+
+3. CÓMO HACER LOS LLAMADOS (LCEL - LangChain Expression Language)
+------------------------------------------------------------------------
+El flujo estándar de una cadena se construye con el operador pipe (|):
+PromptTemplate | ChatModel | OutputParser
+
+from langchain_core.output_parsers import StrOutputParser
+
+parser = StrOutputParser()
+cadena = prompt | llm | parser
+
+¿Qué ocurre por dentro?
+1. El diccionario de entrada fluye al Prompt -> genera un ChatPromptValue.
+2. El ChatPromptValue entra al ChatModel -> devuelve un AIMessage.
+3. El AIMessage pasa al OutputParser -> extrae el texto limpio (.content).
+
+Métodos de ejecución:
+- Síncrono (.invoke):
+  respuesta = cadena.invoke({"datos_logistica": "...", "datos_calidad": "..."})
+
+- Asíncrono (.ainvoke) [No bloqueante]:
+  respuesta = await cadena.ainvoke({"topic": "Python", "subtopic": "Asyncio"})
+
+- Streaming (.stream / .astream):
+  async for chunk in cadena.astream({"topic": "Python", "subtopic": "Asyncio"}):
+      print(chunk, end="", flush=True)
+
+
+4. EL "PUENTE" ENTRE VARIABLES (Estado vs. Molde)
+------------------------------------------------------------------------
+Al usar .invoke(), las llaves del diccionario deben coincidir con los 
+huecos ({variable}) definidos en el PromptTemplate, NO necesariamente con 
+el nombre de las variables de tu programa o estado.
+
+Ejemplo:
+- Hueco en el prompt: {texto}
+- Variable en tu estado: state["borrador_texto"]
+- Llamado correcto: cadena.invoke({"texto": state["borrador_texto"]})
+
+
+5. LLAMADOS DENTRO DE NODOS EN LANGGRAPH
+------------------------------------------------------------------------
+En grafos de estado (StateGraph), el prompt vive dentro de la función 
+del nodo que lo necesita:
+
+def nodo_generar(state: EstadoAuditoria):
+    prompt = PromptTemplate(
+        input_variables=["datos_logistica", "datos_calidad"],
+        template=template_resumen
+    )
+    cadena = prompt | llm | StrOutputParser()
+    resultado = cadena.invoke({
+        "datos_logistica": state["datos_logistica"],
+        "datos_calidad": state["datos_calidad"]
+    })
+    return {"analisis_preliminar": resultado}
+
+
+6. BUENAS PRÁCTICAS DE PROMPTS SEGÚN EL LIBRO
+------------------------------------------------------------------------
+- Zero-Math Prompting: No le pidas al LLM que haga cálculos matemáticos 
+  o aplique reglas condicionales duras en el prompt. Calcúlalo primero en 
+  Python y pásale los resultados pre-resueltos como variables.
+- Separación de Herramientas: En modelos modernos, no describas las 
+  herramientas (tools) manualmente dentro del texto del prompt; usa 
+  llm.bind_tools(herramientas) para que el proveedor combine las 
+  descripciones automáticamente.
+- Salida Estructurada: Si necesitas un JSON estricto, usa 
+  llm.with_structured_output(ClasePydantic) en lugar de pedirlo solo por 
+  texto.
+- Resiliencia: Envuelve tus cadenas con .with_retry(stop_after_attempt=3) 
+  para manejar fallos de red o formato.
